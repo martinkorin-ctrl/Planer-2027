@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="theme-color" content="#0b1a33">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Planer 2027</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1a33;--card:#132647;--text:#f4efe1;--muted:#b9c0d0;--line:#3a4d75;--accent:#d9b04c;--on:#0b1a33;--warn:#fff0c2;--warntext:#5c4300}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:12px 12px 40px}
+header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px}
+h1{font-size:1.4rem;margin:4px 0;color:var(--accent)}h2{font-size:1.05rem;margin:0 0 8px;color:var(--accent)}
+.small{font-size:.8rem;color:var(--muted)}
+.warn{background:var(--warn);color:var(--warntext);border:2px solid currentColor;border-radius:10px;padding:12px;margin:8px 0;font-weight:600}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:8px 0}
+button,input,textarea{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:40px;cursor:pointer}
+button.primary,nav button[aria-current=true]{background:var(--accent);border-color:var(--accent);color:var(--on)}
+nav button{padding:8px 2px;font-size:.9rem}
+.bar{display:flex;align-items:center;gap:6px;margin:8px 0}
+.bar strong{flex:1;text-align:center}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0}
+.card.today{border-color:var(--accent);border-width:2px}
+.row{display:flex;align-items:center;gap:8px;margin:6px 0}
+input[type=text],textarea{flex:1;min-width:0;width:100%;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px}
+input[type=checkbox]{width:24px;height:24px;flex:none;accent-color:var(--accent)}
+input[type=range]{flex:1;accent-color:var(--accent)}
+.done input[type=text]{text-decoration:line-through;color:var(--muted)}
+.icon{min-width:40px;padding:6px;flex:none}
+.points{font-size:1.5rem;font-weight:700;color:var(--accent)}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th,td{text-align:center;padding:4px 0;border-bottom:1px solid var(--line);font-size:.85rem}
+th:first-child,td:first-child{width:32%;text-align:left;overflow-wrap:anywhere}
+.week{display:grid;grid-template-columns:110px 1fr 40px;gap:8px;align-items:center;font-size:.85rem;margin:3px 0}
+.week .track{background:var(--line);border-radius:4px;height:10px}
+.week .fill{background:var(--accent);border-radius:4px;height:10px}
+.week.now{font-weight:700}
+.overlay{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;padding:16px;z-index:9}
+.overlay .card{max-width:420px;width:100%}
+.actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>Planer 2027</h1><span class="small" id="saved" aria-live="polite"></span></header>
+  <noscript><div class="warn">Hier läuft kein JavaScript. Öffne die Datei in einem Browser wie Chrome, Firefox, Edge oder Safari.</div></noscript>
+  <div class="warn" id="warning" role="alert" hidden></div>
+  <nav id="nav"></nav>
+  <main id="main"></main>
+  <div class="card">
+    <h2>Sicherung</h2>
+    <div class="row" style="flex-wrap:wrap">
+      <button id="export">Sicherung herunterladen</button>
+      <button id="import">Sicherung laden</button>
+      <input type="file" id="file" accept=".json,application/json" hidden>
+    </div>
+    <div class="small">Die Einträge liegen nur in diesem Browser auf diesem Gerät. Lade regelmäßig eine Sicherung herunter.</div>
+  </div>
+</div>
+<script>
+"use strict";
+// Fester Speichername: bei späteren Änderungen NICHT umbenennen.
+const KEY = "planer-2027";
+const VERSION = 1;
+const DAYS = ["Mo","Di","Mi","Do","Fr","Sa","So"];
+
+/* ---------- Daten ---------- */
+const empty = () => ({version:VERSION, savedAt:null, days:{}, habits:[], checks:{}, goals:[], drafts:{}});
+const isObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
+
+// Ergänzt fehlende Felder und behält unbekannte, damit alte Stände erhalten bleiben.
+function normalize(raw){
+  const d = Object.assign(empty(), isObj(raw) ? raw : {});
+  for (const k of ["days","checks","drafts"]) if (!isObj(d[k])) d[k] = {};
+  const list = a => (Array.isArray(a) ? a : []).filter(isObj).map(x => Object.assign(x, {id:String(x.id || uid())}));
+  d.habits = list(d.habits);
+  d.goals = list(d.goals);
+  for (const k in d.days){
+    if (!isObj(d.days[k])) d.days[k] = {};
+    d.days[k].tasks = list(d.days[k].tasks);
+  }
+  for (const k in d.checks) if (!isObj(d.checks[k])) d.checks[k] = {};
+  return d;
+}
+
+let data = empty();
+let storageOK = true;
+
+function warn(text){
+  const w = document.getElementById("warning");
+  w.textContent = text;
+  w.hidden = false;
+}
+function blocked(){
+  storageOK = false;
+  warn("⚠️ Speichern ist blockiert! Der Planer läuft, aber deine Einträge gehen beim Schließen verloren. Öffne die Datei direkt in einem normalen Browser (nicht in der Vorschau, nicht privat) oder sichere deine Daten über „Sicherung herunterladen“.");
+  showSaved();
+}
+function load(){
+  let text = null;
+  try {
+    localStorage.setItem(KEY + "-test", "1");
+    localStorage.removeItem(KEY + "-test");
+  } catch (e) { blocked(); }
+  try { text = localStorage.getItem(KEY); } catch (e) { blocked(); }
+  if (text === null) return;
+  try {
+    const parsed = JSON.parse(text);
+    if (!isObj(parsed)) throw new Error("Format");
+    data = normalize(parsed);
+  } catch (e) {
+    // Unlesbaren Stand nie einfach überschreiben.
+    try {
+      localStorage.setItem(KEY + "-defekt-" + Date.now(), text);
+      warn("⚠️ Der gespeicherte Stand war nicht lesbar. Eine Kopie bleibt im Browser erhalten. Lade, falls vorhanden, deine letzte Sicherung.");
+    } catch (e2) { blocked(); }
+  }
+}
+function save(){
+  const now = new Date().toISOString();
+  data.savedAt = now;
+  if (storageOK){
+    try { localStorage.setItem(KEY, JSON.stringify(data)); }
+    catch (e) { blocked(); }
+  }
+  showSaved();
+}
+function showSaved(){
+  const el = document.getElementById("saved");
+  if (!storageOK) el.textContent = "Nicht gespeichert";
+  else if (data.savedAt) el.textContent = "Zuletzt gespeichert: " + new Date(data.savedAt).toLocaleString("de-DE");
+  else el.textContent = "Noch nichts gespeichert";
+}
+
+// Trägt die Jahresziele genau einmal ein, ohne Vorhandenes zu ändern.
+function seed(){
+  if (data.seededGoals) return;
+  const known = new Set(data.goals.map(g => String(g.text || "").trim().toLowerCase()));
+  ["Ausflüge / Reisen", "Zeit für Dinge die mir Spaß machen", "Energie sammeln"].forEach((text,i) => {
+    if (!known.has(text.toLowerCase())) data.goals.push({id:"start-" + (i+1), text, progress:0});
+  });
+  data.seededGoals = true;
+  save();
+}
+
+/* ---------- Datum ---------- */
+const pad = n => String(n).padStart(2,"0");
+const iso = d => d.getFullYear() + "-" + pad(d.getMonth()+1) + "-" + pad(d.getDate());
+const parse = s => { const [y,m,d] = s.split("-").map(Number); return new Date(y, m-1, d, 12); };
+const add = (s,n) => { const d = parse(s); d.setDate(d.getDate()+n); return iso(d); };
+const monday = s => add(s, -((parse(s).getDay()+6)%7));
+const fmt = (s,o) => parse(s).toLocaleDateString("de-DE", o);
+const short = s => fmt(s, {day:"2-digit", month:"2-digit"});
+function weekNo(s){ // ISO-Kalenderwoche
+  const thu = parse(add(monday(s),3));
+  const jan1 = new Date(thu.getFullYear(),0,1,12);
+  return {kw: Math.floor(Math.round((thu-jan1)/864e5)/7)+1, year: thu.getFullYear()};
+}
+const today = () => iso(new Date());
+
+/* ---------- Punkte ---------- */
+function dayPoints(date){
+  const tasks = data.days[date] ? data.days[date].tasks.filter(t => t.done).length : 0;
+  const checks = data.checks[date] || {};
+  return tasks + data.habits.filter(h => checks[h.id]).length;
+}
+const weekPoints = mon => [0,1,2,3,4,5,6].reduce((sum,i) => sum + dayPoints(add(mon,i)), 0);
+
+/* ---------- Oberfläche ---------- */
+let view = "day";
+let current = today() < "2027-01-01" ? "2027-01-01" : today();
+
+function el(tag, props, ...children){
+  const node = document.createElement(tag);
+  for (const k in props || {}){
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), props[k]);
+    else if (k in node) node[k] = props[k];
+    else node.setAttribute(k, props[k]);
+  }
+  node.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false));
+  return node;
+}
+const changed = () => { save(); render(); };
+
+function textField(value, label, onValue){
+  return el("input", {type:"text", value:value || "", "aria-label":label, placeholder:label,
+    oninput:e => { onValue(e.target.value); save(); }});
+}
+// Eingabezeile für Neues; auch der halb getippte Text wird gespeichert.
+function adder(draftKey, label, create){
+  const input = textField(data.drafts[draftKey], label, v => { data.drafts[draftKey] = v; });
+  input.dataset.draft = draftKey;
+  return el("form", {className:"row", onsubmit:e => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      delete data.drafts[draftKey];
+      create(text);
+      changed();
+      const next = document.querySelector('[data-draft="' + draftKey + '"]');
+      if (next) next.focus();
+    }}, input, el("button", {className:"primary icon", type:"submit", "aria-label":"Hinzufügen"}, "+"));
+}
+const dayData = date => data.days[date] || (data.days[date] = {tasks:[]});
+
+function taskRows(date){
+  const tasks = data.days[date] ? data.days[date].tasks : [];
+  return tasks.map(t => el("div", {className:"row task" + (t.done ? " done" : "")},
+    el("input", {type:"checkbox", checked:!!t.done, "aria-label":"Erledigt", onchange:e => { t.done = e.target.checked; changed(); }}),
+    textField(t.text, "Aufgabe", v => { t.text = v; }),
+    el("button", {className:"icon", title:"Auf den nächsten Tag schieben", "aria-label":"Auf den nächsten Tag schieben", onclick:() => {
+      data.days[date].tasks = data.days[date].tasks.filter(x => x !== t);
+      dayData(add(date,1)).tasks.push(t);
+      changed();
+    }}, "→"),
+    el("button", {className:"icon", "aria-label":"Aufgabe löschen", onclick:() =>
+      ask("Aufgabe löschen?", t.text || "", "Löschen", () => {
+        data.days[date].tasks = data.days[date].tasks.filter(x => x !== t);
+        changed();
+      })}, "✕")));
+}
+const taskAdder = date => adder("task-" + date, "Neue Aufgabe", text => dayData(date).tasks.push({id:uid(), text, done:false}));
+
+function check(date, h){
+  return el("input", {type:"checkbox", checked:!!(data.checks[date] && data.checks[date][h.id]),
+    "aria-label":h.name + " am " + short(date),
+    onchange:e => {
+      const c = data.checks[date] || (data.checks[date] = {});
+      if (e.target.checked) c[h.id] = true; else delete c[h.id];
+      changed();
+    }});
+}
+// Entfernte Gewohnheiten bleiben dort sichtbar, wo sie abgehakt wurden.
+const habitsFor = dates => data.habits.filter(h => !h.archived || dates.some(d => data.checks[d] && data.checks[d][h.id]));
+
+function stepper(step, label){
+  return el("div", {className:"bar"},
+    el("button", {className:"icon", "aria-label":"Zurück", onclick:() => { current = add(current,-step); render(); }}, "‹"),
+    el("strong", null, label),
+    el("button", {className:"icon", "aria-label":"Weiter", onclick:() => { current = add(current,step); render(); }}, "›"),
+    el("button", {onclick:() => { current = today(); render(); }}, "Heute"));
+}
+function score(){
+  const mon = monday(current);
+  return el("div", {className:"card"},
+    el("span", {className:"points", id:"weekpoints"}, String(weekPoints(mon))),
+    " Punkte in KW " + weekNo(current).kw,
+    view === "day" ? el("span", {className:"small"}, " · an diesem Tag: " + dayPoints(current)) : null);
+}
+
+const views = {
+  day(){
+    const habits = habitsFor([current]);
+    return [
+      stepper(1, fmt(current, {weekday:"short", day:"2-digit", month:"2-digit", year:"numeric"})),
+      score(),
+      el("div", {className:"card"}, el("h2", null, "Aufgaben"), taskRows(current), taskAdder(current)),
+      el("div", {className:"card"}, el("h2", null, "Gewohnheiten"),
+        habits.length ? habits.map(h => el("label", {className:"row"}, check(current,h), h.name))
+                      : el("div", {className:"small"}, "Lege Gewohnheiten im Tab „Habits“ an.")),
+      el("div", {className:"card"}, el("h2", null, "Notizen"),
+        el("textarea", {rows:4, value:(data.days[current] && data.days[current].note) || "", "aria-label":"Notizen",
+          oninput:e => { dayData(current).note = e.target.value; save(); }}))
+    ];
+  },
+  week(){
+    const mon = monday(current);
+    const w = weekNo(current);
+    const weeks = new Set();
+    for (let m = "2026-12-28"; m <= "2027-12-27"; m = add(m,7)) weeks.add(m);
+    for (const d of new Set([...Object.keys(data.days), ...Object.keys(data.checks)]))
+      if (dayPoints(d)) weeks.add(monday(d));
+    const all = [...weeks].sort();
+    const max = Math.max(1, ...all.map(weekPoints));
+    return [
+      stepper(7, "KW " + w.kw + " · " + short(mon) + "–" + short(add(mon,6))),
+      score(),
+      DAYS.map((name,i) => {
+        const date = add(mon,i);
+        return el("div", {className:"card" + (date === today() ? " today" : "")},
+          el("div", {className:"row"},
+            el("button", {onclick:() => { current = date; view = "day"; render(); }}, name + " " + short(date)),
+            el("span", {className:"small"}, dayPoints(date) + " Pkt.")),
+          taskRows(date), taskAdder(date));
+      }),
+      el("div", {className:"card"}, el("h2", null, "Punkte pro Woche"),
+        all.map(m => {
+          const p = weekPoints(m), n = weekNo(m);
+          return el("div", {className:"week" + (m === mon ? " now" : "")},
+            el("span", null, "KW " + n.kw + (n.year !== 2027 ? "/" + n.year : "") + " · " + short(m)),
+            el("div", {className:"track"}, el("div", {className:"fill", style:"width:" + (p/max*100) + "%"})),
+            el("span", null, String(p)));
+        }))
+    ];
+  },
+  habits(){
+    const mon = monday(current);
+    const dates = DAYS.map((_,i) => add(mon,i));
+    const habits = habitsFor(dates);
+    return [
+      stepper(7, "KW " + weekNo(current).kw + " · " + short(mon) + "–" + short(add(mon,6))),
+      score(),
+      el("div", {className:"card"}, el("h2", null, "Gewohnheitstracker"),
+        habits.length ? el("table", null,
+          el("thead", null, el("tr", null, el("th", null, "Gewohnheit"),
+            dates.map((d,i) => el("th", null, DAYS[i], el("br"), String(parse(d).getDate()))))),
+          el("tbody", null, habits.map(h => el("tr", null, el("td", null, h.name),
+            dates.map(d => el("td", null, check(d,h)))))))
+        : el("div", {className:"small"}, "Noch keine Gewohnheiten.")),
+      el("div", {className:"card"}, el("h2", null, "Gewohnheiten verwalten"),
+        data.habits.filter(h => !h.archived).map(h => el("div", {className:"row"},
+          el("input", {type:"text", value:h.name || "", "aria-label":"Name der Gewohnheit",
+            oninput:e => { h.name = e.target.value; save(); }, onchange:() => render()}),
+          el("button", {className:"icon", "aria-label":"Gewohnheit entfernen", onclick:() =>
+            ask("Gewohnheit entfernen?", "Bereits gesammelte Punkte bleiben erhalten.", "Entfernen", () => { h.archived = true; changed(); })}, "✕"))),
+        adder("habit", "Neue Gewohnheit", name => data.habits.push({id:uid(), name})))
+    ];
+  },
+  goals(){
+    return [
+      el("div", {className:"card"}, el("h2", null, "Jahresziele 2027"),
+        data.goals.length ? null : el("div", {className:"small"}, "Was möchtest du 2027 erreichen?")),
+      data.goals.map(g => {
+        const pct = el("span", null, (g.progress || 0) + " %");
+        return el("div", {className:"card goal"},
+          el("div", {className:"row"}, el("textarea", {rows:2, value:g.text || "", "aria-label":"Ziel", oninput:e => { g.text = e.target.value; save(); }}),
+            el("button", {className:"icon", "aria-label":"Ziel löschen", onclick:() =>
+              ask("Ziel löschen?", g.text || "", "Löschen", () => { data.goals = data.goals.filter(x => x !== g); changed(); })}, "✕")),
+          el("div", {className:"row"},
+            el("input", {type:"range", min:0, max:100, step:5, value:g.progress || 0, "aria-label":"Fortschritt",
+              oninput:e => { g.progress = Number(e.target.value); pct.textContent = g.progress + " %"; save(); }}), pct),
+          el("textarea", {rows:2, value:g.note || "", placeholder:"Nächste Schritte", "aria-label":"Nächste Schritte",
+            oninput:e => { g.note = e.target.value; save(); }}));
+      }),
+      el("div", {className:"card"}, adder("goal", "Neues Jahresziel", text => data.goals.push({id:uid(), text, progress:0})))
+    ];
+  }
+};
+
+function render(){
+  const y = window.scrollY;
+  const tabs = [["day","Tag"],["week","Woche"],["habits","Habits"],["goals","Ziele"]];
+  document.getElementById("nav").replaceChildren(...tabs.map(([id,label]) =>
+    el("button", {"aria-current":String(view === id), onclick:() => { view = id; render(); }}, label)));
+  document.getElementById("main").replaceChildren(...views[view]().flat().filter(Boolean));
+  window.scrollTo(0,y);
+}
+
+/* ---------- Rückfrage (eigener Dialog, funktioniert auch in Vorschauen) ---------- */
+function ask(title, text, yes, action){
+  const close = () => overlay.remove();
+  const overlay = el("div", {className:"overlay", role:"dialog"},
+    el("div", {className:"card"}, el("h2", null, title), el("p", null, text),
+      el("div", {className:"actions"},
+        el("button", {onclick:close}, "Abbrechen"),
+        yes ? el("button", {className:"primary", id:"confirm", onclick:() => { close(); action(); }}, yes) : null)));
+  document.body.append(overlay);
+}
+
+/* ---------- Sicherung ---------- */
+document.getElementById("export").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify({app:KEY, exportedAt:new Date().toISOString(), data}, null, 2)], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = el("a", {href:url, download:"planer-2027-sicherung-" + today() + ".json"});
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+const fileInput = document.getElementById("file");
+document.getElementById("import").addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", async () => {
+  const file = fileInput.files[0];
+  fileInput.value = "";
+  if (!file) return;
+  let backup;
+  try {
+    backup = JSON.parse(await file.text());
+    if (!isObj(backup) || backup.app !== KEY || !isObj(backup.data)) throw new Error("Format");
+  } catch (e) {
+    ask("Datei nicht erkannt", "Das ist keine Sicherung dieses Planers. Deine Daten wurden nicht verändert.");
+    return;
+  }
+  const apply = () => { data = normalize(backup.data); seed(); changed(); };
+  const hasData = data.habits.length || data.goals.length || Object.keys(data.days).length ||
+                  Object.keys(data.checks).length || Object.keys(data.drafts).length;
+  if (hasData) ask("Vorhandene Daten überschreiben?",
+    "Alle jetzigen Einträge werden durch die Sicherung vom " + new Date(backup.exportedAt).toLocaleString("de-DE") + " ersetzt.",
+    "Überschreiben", apply);
+  else apply();
+});
+
+// Änderungen aus einem zweiten Tab übernehmen, statt sie zu überschreiben.
+window.addEventListener("storage", e => {
+  if (e.key !== KEY || !e.newValue) return;
+  try { data = normalize(JSON.parse(e.newValue)); showSaved(); render(); } catch (err) {}
+});
+
+load();
+seed();
+showSaved();
+render();
+</script>
+</body>
+</html>
